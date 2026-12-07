@@ -18,8 +18,8 @@ test('placement reaches another client and a reconnect receives the current snap
   assert(address && typeof address !== 'string');
   const { port } = address;
 
-  async function connect() {
-    const client = new WebSocket('ws://127.0.0.1:' + port + '/board');
+  async function connect(room = 'lobby') {
+    const client = new WebSocket('ws://127.0.0.1:' + port + '/board?room=' + room);
     clients.push(client);
     const [raw] = await once(client, 'message');
     return { client, state: JSON.parse(raw.toString()) };
@@ -27,6 +27,7 @@ test('placement reaches another client and a reconnect receives the current snap
 
   const first = await connect();
   const second = await connect();
+  const elsewhere = await connect('other');
   assert.equal(first.state.version, 0);
   assert.deepEqual(second.state, first.state);
   const sent = once(first.client, 'message');
@@ -34,11 +35,43 @@ test('placement reaches another client and a reconnect receives the current snap
   first.client.send(JSON.stringify({ type: 'place', x: 20, y: 30 }));
   const [raw] = await received;
   const snapshot = JSON.parse(raw.toString());
-  assert.deepEqual(snapshot, { type: 'snapshot', version: 1, shape: { x: 20, y: 30 } });
+  assert.deepEqual(snapshot, {
+    type: 'snapshot', version: 1, shape: { x: 20, y: 30 },
+    shapes: [{ id: 'original', x: 20, y: 30 }],
+  });
   assert.deepEqual(JSON.parse((await sent)[0].toString()), snapshot);
+
+  const otherMessages: unknown[] = [];
+  elsewhere.client.on('message', (message) => otherMessages.push(message));
+  const add = { type: 'add', id: 'square-2', x: 40, y: 48 };
+  const added = once(second.client, 'message');
+  const senderUpdate = once(first.client, 'message');
+  first.client.send(JSON.stringify(add));
+  const withTwo = JSON.parse((await added)[0].toString());
+  await senderUpdate;
+  assert.equal(withTwo.version, 2);
+  assert.deepEqual(withTwo.shapes[1], { id: 'square-2', x: 40, y: 48 });
+
+  const replay = once(first.client, 'message');
+  first.client.send(JSON.stringify(add));
+  assert.deepEqual(JSON.parse((await replay)[0].toString()), withTwo);
+
+  const moved = once(second.client, 'message');
+  first.client.send(JSON.stringify({ type: 'place', id: 'square-2', x: 70, y: 60 }));
+  const final = JSON.parse((await moved)[0].toString());
+  assert.equal(final.version, 3);
+  assert.deepEqual(final.shapes, [
+    { id: 'original', x: 20, y: 30 },
+    { id: 'square-2', x: 70, y: 60 },
+  ]);
+  const pong = once(elsewhere.client, 'pong');
+  elsewhere.client.ping();
+  await pong;
+  assert.equal(otherMessages.length, 0);
+  assert.deepEqual((await connect('other')).state, elsewhere.state);
 
   const closed = once(first.client, 'close');
   first.client.send(JSON.stringify({ type: 'place', x: 101, y: 30 }));
   assert.equal((await closed)[0], 1008);
-  assert.deepEqual((await connect()).state, snapshot);
+  assert.deepEqual((await connect()).state, final);
 });

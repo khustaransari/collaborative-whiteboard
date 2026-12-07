@@ -1,6 +1,6 @@
 # Collaborative whiteboard
 
-A shared React canvas backed by a Node.js WebSocket server. Open two tabs, place the square in one, and see the same position and version in both.
+A shared React canvas backed by a Node.js WebSocket server. Open the same room in two tabs and move any square. Both tabs receive the room's updated shape list and version.
 
 ## Run locally
 
@@ -12,7 +12,7 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:3000` in two tabs. Click anywhere on the board. Keyboard users can focus the board and press Enter to center the square. Run `npm test` for the WebSocket integration test.
+Open `http://127.0.0.1:3000` in two tabs. Join the same named room in both tabs. Use **Add square**, select a square, and click the board to move it. Keyboard users can focus the board and press Enter to center the square. Run `npm test` for the WebSocket integration test.
 
 The Docker image serves the same build from port 3000.
 
