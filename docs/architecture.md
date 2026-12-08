@@ -25,3 +25,13 @@ Each room owns a peer set, shape map, and revision counter. The server binds a s
 The demo caps the process at 32 connected sockets and 64 rooms. Each room holds up to 64 shapes. Closed sockets leave the peer set. Rooms survive disconnects until the process restarts. Room names route messages and carry no access control. Authentication, automatic reconnect, and durable history are separate milestones.
 
 **Interview follow-up.** Can Redis Pub/Sub alone make revisions reliable across replicas? It can distribute updates to gateways, but a disconnected subscriber needs a durable way to recover edits. Store board revisions and operations in PostgreSQL with a per-board ordering boundary. A gateway can then use Redis for fast fan-out and fetch a snapshot or missing revisions after reconnect.
+
+## Dragging and cursor presence
+
+During a drag, the browser sends at most one intermediate placement per 50 ms. Pointer release sends the final placement immediately, even inside that interval. Pointer capture keeps the drag active when the pointer crosses the board boundary. The server still orders these writes by arrival, so simultaneous drags can override each other.
+
+The browser sends `{"type":"cursor","x":20,"y":30}` for presence. The server assigns the peer ID and sends the same coordinates with a `peerId` to other sockets in the room. It also limits cursor broadcasts to one per 50 ms per connection. A `cursor-left` message or socket closure clears that peer's marker. Cursor messages never advance the board revision and reconnect snapshots contain shapes only.
+
+For a room with 20 active editors, 20 cursor updates per second each would yield up to 400 inbound cursor messages and 7,600 outbound deliveries per second. This is an illustrative estimate at the configured limit. At larger room sizes, gateways could reduce cursor update rates, send only to nearby viewers, or batch latest positions. Redis Pub/Sub is suitable for best-effort presence across gateways. PostgreSQL should store authoritative shape revisions.
+
+**Interview follow-up.** Why send the final drop immediately? Throttling can omit the last intermediate position. Sending the release position ensures peers receive the intended endpoint while the socket remains connected. A later conflict policy must still decide which editor wins when two users move the same square.

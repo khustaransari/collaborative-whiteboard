@@ -1,4 +1,6 @@
 import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -36,6 +38,17 @@ export function createBoardServer() {
     sockets.handleUpgrade(request, socket, head, (client) => join(client, name));
   });
 
+  function broadcast(room: Room, update: string, except?: WebSocket) {
+    for (const peer of room.peers) {
+      if (peer === except) continue;
+      if (peer.bufferedAmount > 64 * 1024) {
+        peer.terminate();
+      } else if (peer.readyState === WebSocket.OPEN) {
+        peer.send(update);
+      }
+    }
+  }
+
   function join(client: WebSocket, name: string) {
     let room = rooms.get(name);
     if (!room) {
@@ -48,7 +61,18 @@ export function createBoardServer() {
     }
     const board = room;
     board.peers.add(client);
-    client.on('close', () => board.peers.delete(client));
+    const peerId = randomUUID();
+    let lastCursorAt = -Infinity;
+    let cursorVisible = false;
+    function clearCursor() {
+      if (!cursorVisible) return;
+      cursorVisible = false;
+      broadcast(board, JSON.stringify({ type: 'cursor-left', peerId }), client);
+    }
+    client.on('close', () => {
+      board.peers.delete(client);
+      clearCursor();
+    });
     client.on('error', () => client.terminate());
     client.send(snapshot(board));
     client.on('message', (raw, binary) => {
@@ -61,6 +85,20 @@ export function createBoardServer() {
       }
       const validCoordinate = (value: unknown) =>
         typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
+      if (!binary && message?.type === 'cursor-left') {
+        clearCursor();
+        return;
+      }
+      if (!binary && message?.type === 'cursor'
+          && validCoordinate(message.x) && validCoordinate(message.y)) {
+        const now = performance.now();
+        if (now - lastCursorAt < 50) return;
+        lastCursorAt = now;
+        cursorVisible = true;
+        broadcast(board, JSON.stringify({ type: 'cursor', peerId, x: message.x, y: message.y }),
+          client);
+        return;
+      }
       const id = message?.id === undefined && message?.type === 'place' ?
         'original' : message?.id;
       const adding = message?.type === 'add';
@@ -81,14 +119,7 @@ export function createBoardServer() {
 
       board.shapes.set(id, { id, x: message.x, y: message.y });
       board.version++;
-      const update = snapshot(board);
-      for (const peer of board.peers) {
-        if (peer.bufferedAmount > 64 * 1024) {
-          peer.terminate();
-        } else if (peer.readyState === WebSocket.OPEN) {
-          peer.send(update);
-        }
-      }
+      broadcast(board, snapshot(board));
     });
   }
 
