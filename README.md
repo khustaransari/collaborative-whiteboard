@@ -12,7 +12,7 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:3000` in two tabs. Join the same named room in both tabs. Use **Add square**, select a square, and click the board to move it. Keyboard users can focus the board and press Enter to center the square. Run `npm test` for the WebSocket integration test.
+Open `http://127.0.0.1:3000` in two tabs. Join the same named room in both tabs. Use **Add square**, select a square, and click or drag on the board to move it. The other tab also shows your cursor while you point at the board. Keyboard users can focus the board and press Enter to center the square. Run `npm test` for the WebSocket integration test.
 
 The Docker image serves the same build from port 3000.
 
