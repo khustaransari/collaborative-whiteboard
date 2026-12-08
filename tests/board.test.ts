@@ -67,11 +67,24 @@ test('placement reaches another client and a reconnect receives the current snap
   const pong = once(elsewhere.client, 'pong');
   elsewhere.client.ping();
   await pong;
+  const cursor = once(second.client, 'message');
+  first.client.send(JSON.stringify({ type: 'cursor', x: 22, y: 35 }));
+  const presence = JSON.parse((await cursor)[0].toString());
+  assert.match(presence.peerId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(presence, { type: 'cursor', peerId: presence.peerId, x: 22, y: 35 });
+  assert.deepEqual((await connect()).state, final);
+
+  const otherPong = once(elsewhere.client, 'pong');
+  elsewhere.client.ping();
+  await otherPong;
   assert.equal(otherMessages.length, 0);
   assert.deepEqual((await connect('other')).state, elsewhere.state);
 
+  const cursorLeft = once(second.client, 'message');
   const closed = once(first.client, 'close');
   first.client.send(JSON.stringify({ type: 'place', x: 101, y: 30 }));
   assert.equal((await closed)[0], 1008);
+  assert.deepEqual(JSON.parse((await cursorLeft)[0].toString()),
+    { type: 'cursor-left', peerId: presence.peerId });
   assert.deepEqual((await connect()).state, final);
 });

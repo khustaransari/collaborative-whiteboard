@@ -20,3 +20,9 @@ button:focus-visible { outline: 2px solid #23664d; outline-offset: 4px; }
 .controls { margin-bottom: 1rem; }
 .controls input { width: 9rem; }
 .shape.selected { outline: 2px solid #fff; outline-offset: 2px; }
+.board { touch-action: none; }
+.peer-cursor {
+  position: absolute; width: 12px; height: 12px;
+  background: #733c89; border: 2px solid #fff; border-radius: 50%;
+  pointer-events: none;
+}
