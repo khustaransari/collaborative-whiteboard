@@ -2,9 +2,9 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 
-type Snapshot = { type: 'snapshot'; version: number; shapes: { id: string; x: number; y: number }[] };
+type Snapshot = { type: 'snapshot'; version: number; shapes: { id: string; x: number; y: number; revision: number }[] };
 type Position = { x: number; y: number };
-type Presence = { type: 'cursor'; peerId: string } & Position
+type Presence = { type: 'cursor'; peerId: string; previewShape?: string } & Position
   | { type: 'cursor-left'; peerId: string };
 const intervalMs = 50;
 
@@ -24,48 +24,60 @@ function Board() {
   const socket = useRef<WebSocket | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [status, setStatus] = useState('Connecting');
-  const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState('original');
   const [feedback, setFeedback] = useState('');
-  const [cursors, setCursors] = useState<Record<string, Position>>({});
-  const drag = useRef<{ pointerId: number; shapeId: string } | null>(null);
-  const lastMove = useRef(-Infinity);
+  const [cursors, setCursors] = useState<Record<string, Position & { previewShape?: string }>>({});
+  const drag = useRef<{ pointerId: number; shapeId: string; revision: number } | null>(null);
+  const [preview, setPreview] = useState<(Position & { shapeId: string }) | null>(null);
   const lastCursor = useRef(-Infinity);
 
   useEffect(() => {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const connection = new WebSocket(protocol + '//' + location.host + '/board?room=' + encodeURIComponent(room));
-    socket.current = connection;
-    connection.onmessage = (event) => {
-      const message = JSON.parse(event.data) as Snapshot | Rejection | Presence;
-      if (message.type === 'cursor' || message.type === 'cursor-left') {
-        setCursors((previous) => {
-          const updated = { ...previous };
-          if (message.type === 'cursor') updated[message.peerId] = message;
-          else delete updated[message.peerId];
-          return updated;
-        });
-        return;
-      }
-      if (message.type === 'rejected') {
-        setFeedback(message.reason);
-        return;
-      }
-      setFeedback('');
-      setSnapshot(message);
-      setStatus('Connected');
-    };
-    connection.onclose = () => {
-      drag.current = null;
-      setCursors({});
-      setStatus('Disconnected');
-    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let retries = 0;
+    function connect() {
+      const connection = new WebSocket(protocol + '//' + location.host + '/board?room=' + encodeURIComponent(room));
+      socket.current = connection;
+      connection.onmessage = (event) => {
+        const message = JSON.parse(event.data) as Snapshot | Rejection | Presence;
+        if (message.type === 'cursor' || message.type === 'cursor-left') {
+          setCursors((previous) => {
+            const updated = { ...previous };
+            if (message.type === 'cursor') updated[message.peerId] = message;
+            else delete updated[message.peerId];
+            return updated;
+          });
+          return;
+        }
+        if (message.type === 'rejected') {
+          setFeedback(message.reason);
+          return;
+        }
+        setFeedback('');
+        setSnapshot(message);
+        retries = 0;
+        setStatus('Connected');
+      };
+      connection.onclose = () => {
+        drag.current = null;
+        setCursors({});
+        setPreview(null);
+        setStatus('Reconnecting');
+        const delay = Math.min(8_000, 500 * 2 ** Math.min(retries++, 4));
+        timer = setTimeout(connect, delay);
+      };
+    }
+    connect();
     return () => {
-      connection.onmessage = null;
-      connection.onclose = null;
-      connection.close();
+      clearTimeout(timer);
+      const connection = socket.current;
+      if (connection) {
+        connection.onmessage = null;
+        connection.onclose = null;
+        connection.close();
+      }
     };
-  }, [attempt]);
+  }, []);
 
   function send(message: object) {
     const connection = socket.current;
@@ -74,16 +86,18 @@ function Board() {
     }
   }
 
+  function place(shapeId: string, revision: number, point: Position) {
+    send({ type: 'place', id: shapeId, expectedRevision: revision, ...point });
+  }
+
   function trackPointer(event: PointerEvent<HTMLButtonElement>) {
     const now = performance.now();
     const point = position(event);
+    const active = drag.current?.pointerId === event.pointerId ? drag.current : null;
+    if (active) setPreview({ ...point, shapeId: active.shapeId });
     if (now - lastCursor.current >= intervalMs) {
-      send({ type: 'cursor', ...point });
+      send({ type: 'cursor', ...point, previewShape: active?.shapeId });
       lastCursor.current = now;
-    }
-    if (drag.current?.pointerId === event.pointerId && now - lastMove.current >= intervalMs) {
-      send({ type: 'place', id: drag.current.shapeId, ...point });
-      lastMove.current = now;
     }
   }
 
@@ -111,34 +125,39 @@ function Board() {
     <button type="button" className="board" aria-label="Place shape on board"
       disabled={status !== 'Connected'}
       onClick={(event) => {
-        if (event.detail === 0) send({ type: 'place', id: selected, x: 50, y: 50 });
+        const shape = snapshot?.shapes.find((item) => item.id === selected);
+        if (event.detail === 0 && shape) place(shape.id, shape.revision, { x: 50, y: 50 });
       }}
       onPointerDown={(event) => {
         if (!event.isPrimary || event.button !== 0 || drag.current) return;
+        const shape = snapshot?.shapes.find((item) => item.id === selected);
+        if (!shape) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { pointerId: event.pointerId, shapeId: selected };
-        lastMove.current = -Infinity;
+        drag.current = { pointerId: event.pointerId, shapeId: shape.id, revision: shape.revision };
       }}
       onPointerMove={trackPointer}
       onPointerUp={(event) => {
         if (drag.current?.pointerId !== event.pointerId) return;
-        send({ type: 'place', id: drag.current.shapeId, ...position(event) });
+        place(drag.current.shapeId, drag.current.revision, position(event));
+        send({ type: 'cursor-left' });
         drag.current = null;
+        setPreview(null);
       }}
       onLostPointerCapture={(event) => {
-        if (drag.current?.pointerId === event.pointerId) drag.current = null;
+        if (drag.current?.pointerId !== event.pointerId) return;
+        drag.current = null;
+        setPreview(null);
+        send({ type: 'cursor-left' });
       }}
       onPointerLeave={() => send({ type: 'cursor-left' })}>
       {snapshot?.shapes.map((shape) => <span key={shape.id}
         className={shape.id === selected ? 'shape selected' : 'shape'}
         style={{ left: shape.x + '%', top: shape.y + '%' }} />)}
-      {Object.entries(cursors).map(([id, point]) => <span key={id} className="peer-cursor"
+      {preview && <span className="shape drag-preview" aria-hidden="true"
+        style={{ left: preview.x + '%', top: preview.y + '%' }} />}
+      {Object.entries(cursors).map(([id, point]) => <span key={id} className={point.previewShape ? 'shape drag-preview' : 'peer-cursor'}
         aria-hidden="true" style={{ left: point.x + '%', top: point.y + '%' }} />)}
     </button>
-    {status === 'Disconnected' && <button type="button" onClick={() => {
-      setStatus('Connecting');
-      setAttempt(attempt + 1);
-    }}>Reconnect</button>}
   </main>;
 }
 
