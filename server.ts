@@ -10,7 +10,7 @@ export function createBoardServer() {
   app.use(express.static(fileURLToPath(new URL('./dist', import.meta.url))));
   const server = createServer(app);
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-  type Shape = { id: string; x: number; y: number };
+  type Shape = { id: string; x: number; y: number; revision: number };
   type Room = { version: number; shapes: Map<string, Shape>; peers: Set<WebSocket> };
   const rooms = new Map<string, Room>();
   const roomName = /^[a-z0-9-]{1,40}$/;
@@ -54,7 +54,7 @@ export function createBoardServer() {
     if (!room) {
       room = {
         version: 0,
-        shapes: new Map([['original', { id: 'original', x: 50, y: 50 }]]),
+        shapes: new Map([['original', { id: 'original', x: 50, y: 50, revision: 0 }]]),
         peers: new Set(),
       };
       rooms.set(name, room);
@@ -95,8 +95,11 @@ export function createBoardServer() {
         if (now - lastCursorAt < 50) return;
         lastCursorAt = now;
         cursorVisible = true;
-        broadcast(board, JSON.stringify({ type: 'cursor', peerId, x: message.x, y: message.y }),
-          client);
+        const previewShape = typeof message.previewShape === 'string'
+          && board.shapes.has(message.previewShape) ? message.previewShape : undefined;
+        broadcast(board, JSON.stringify({
+          type: 'cursor', peerId, x: message.x, y: message.y, previewShape,
+        }), client);
         return;
       }
       const id = message?.id === undefined && message?.type === 'place' ?
@@ -117,7 +120,17 @@ export function createBoardServer() {
         return;
       }
 
-      board.shapes.set(id, { id, x: message.x, y: message.y });
+      const previous = board.shapes.get(id);
+      if (previous && message.expectedRevision !== undefined
+          && message.expectedRevision !== previous.revision) {
+        client.send(JSON.stringify({
+          type: 'rejected', reason: 'This square changed. Try moving it again.',
+        }));
+        return;
+      }
+
+      board.shapes.set(id, { id, x: message.x, y: message.y,
+        revision: previous ? previous.revision + 1 : 0 });
       board.version++;
       broadcast(board, snapshot(board));
     });

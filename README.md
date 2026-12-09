@@ -1,6 +1,6 @@
 # Collaborative whiteboard
 
-A shared React canvas backed by a Node.js WebSocket server. Open the same room in two tabs and move any square. Both tabs receive the room's updated shape list and version.
+A shared React canvas backed by a Node.js WebSocket server. Open the same room in two tabs and move any square. Both tabs receive the room's updated shape list and version. Drag previews are shared live, and a stale drop asks the editor to try again.
 
 ## Run locally
 

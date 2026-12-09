@@ -37,7 +37,7 @@ test('placement reaches another client and a reconnect receives the current snap
   const snapshot = JSON.parse(raw.toString());
   assert.deepEqual(snapshot, {
     type: 'snapshot', version: 1, shape: { x: 20, y: 30 },
-    shapes: [{ id: 'original', x: 20, y: 30 }],
+    shapes: [{ id: 'original', x: 20, y: 30, revision: 1 }],
   });
   assert.deepEqual(JSON.parse((await sent)[0].toString()), snapshot);
 
@@ -50,28 +50,34 @@ test('placement reaches another client and a reconnect receives the current snap
   const withTwo = JSON.parse((await added)[0].toString());
   await senderUpdate;
   assert.equal(withTwo.version, 2);
-  assert.deepEqual(withTwo.shapes[1], { id: 'square-2', x: 40, y: 48 });
+  assert.deepEqual(withTwo.shapes[1], { id: 'square-2', x: 40, y: 48, revision: 0 });
 
   const replay = once(first.client, 'message');
   first.client.send(JSON.stringify(add));
   assert.deepEqual(JSON.parse((await replay)[0].toString()), withTwo);
 
   const moved = once(second.client, 'message');
-  first.client.send(JSON.stringify({ type: 'place', id: 'square-2', x: 70, y: 60 }));
+  first.client.send(JSON.stringify({ type: 'place', id: 'square-2', x: 70, y: 60, expectedRevision: 0 }));
   const final = JSON.parse((await moved)[0].toString());
   assert.equal(final.version, 3);
   assert.deepEqual(final.shapes, [
-    { id: 'original', x: 20, y: 30 },
-    { id: 'square-2', x: 70, y: 60 },
+    { id: 'original', x: 20, y: 30, revision: 1 },
+    { id: 'square-2', x: 70, y: 60, revision: 1 },
   ]);
+  const stale = once(second.client, 'message');
+  second.client.send(JSON.stringify({
+    type: 'place', id: 'square-2', x: 10, y: 10, expectedRevision: 0,
+  }));
+  assert.match(JSON.parse((await stale)[0].toString()).reason, /square changed/);
+  assert.deepEqual((await connect()).state, final);
   const pong = once(elsewhere.client, 'pong');
   elsewhere.client.ping();
   await pong;
   const cursor = once(second.client, 'message');
-  first.client.send(JSON.stringify({ type: 'cursor', x: 22, y: 35 }));
+  first.client.send(JSON.stringify({ type: 'cursor', x: 22, y: 35, previewShape: 'square-2' }));
   const presence = JSON.parse((await cursor)[0].toString());
   assert.match(presence.peerId, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(presence, { type: 'cursor', peerId: presence.peerId, x: 22, y: 35 });
+  assert.deepEqual(presence, { type: 'cursor', peerId: presence.peerId, x: 22, y: 35, previewShape: 'square-2' });
   assert.deepEqual((await connect()).state, final);
 
   const otherPong = once(elsewhere.client, 'pong');
