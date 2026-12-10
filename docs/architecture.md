@@ -22,7 +22,7 @@ sequenceDiagram
 
 Each room owns a peer set, shape map, and revision counter. The server binds a socket to its room during the upgrade. Edit messages cannot select a different destination room. The server applies accepted edits synchronously in arrival order and sends a full snapshot to peers in that room. Repeating an add with the same ID returns the current snapshot without creating a duplicate or changing the revision. The React client uses per-square optimistic concurrency on drop.
 
-The demo caps the process at 32 connected sockets and 64 rooms. Each room holds up to 64 shapes. Closed sockets leave the peer set. Rooms survive disconnects until the process restarts. Room names route messages and carry no access control. Authentication, automatic reconnect, and durable history are separate milestones.
+The demo caps the process at 32 connected sockets and 64 rooms. Each room holds up to 64 shapes. Closed sockets leave the peer set. Rooms survive disconnects until the process restarts. Room names route messages and carry no access control. Authentication and cross-process fan-out are separate milestones.
 
 **Interview follow-up.** Can Redis Pub/Sub alone make revisions reliable across replicas? It can distribute updates to gateways, but a disconnected subscriber needs a durable way to recover edits. Store board revisions and operations in PostgreSQL with a per-board ordering boundary. A gateway can then use Redis for fast fan-out and fetch a snapshot or missing revisions after reconnect.
 
@@ -32,6 +32,6 @@ The browser captures a square's revision when a drag starts. Intermediate positi
 
 If two editors start dragging the same square at revision 4, the first accepted release changes it to revision 5. The second release still expects 4, so the server rejects it and the UI asks the editor to retry. Moving a different square does not invalidate that release. Omitting the version remains available for legacy clients in this demo.
 
-The browser reconnects after socket closure with exponential delays from 500 ms up to 8 seconds. Editing resumes after the server sends a fresh snapshot. Unacknowledged offline edits are discarded locally rather than replayed over newer state. If a drop reached the server before transport closed, its result is visible in the reconnect snapshot. Server restart still resets all in-memory rooms.
+The browser reconnects after socket closure with exponential delays from 500 ms up to 8 seconds. Editing resumes after the server sends a fresh snapshot. Unacknowledged offline edits are discarded locally rather than replayed over newer state. If a drop reached the server before transport closed, its result is visible in the reconnect snapshot. In-memory rooms reset on server restart. PostgreSQL mode restores committed snapshots. See [persistence](persistence.md).
 
 **Interview follow-up.** Why use per-square revisions in addition to a room revision? A room revision orders snapshots, while a square revision identifies the specific state a user edited. A concurrent change elsewhere in the room should not reject that user's move.

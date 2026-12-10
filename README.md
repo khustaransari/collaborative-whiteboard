@@ -24,3 +24,5 @@ docker run --rm -p 127.0.0.1:3000:3000 collaborative-whiteboard
 `npm start` uses loopback by default. Set `HOST`, `PORT`, or `PUBLIC_ORIGIN` through the environment. The [.env.example](.env.example) lists the configuration. Node can load a copied file with `node --env-file=.env server.ts`.
 
 [Protocol and architecture](docs/architecture.md)
+
+[PostgreSQL persistence and revision history](docs/persistence.md)
