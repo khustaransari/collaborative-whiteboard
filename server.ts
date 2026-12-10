@@ -4,16 +4,32 @@ import { performance } from 'node:perf_hooks';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
+import { BoardStore, type BoardState, type Shape } from './board-store.ts';
 
-export function createBoardServer() {
+export function createBoardServer(databaseUrl = process.env.DATABASE_URL) {
   const app = express();
+  const store = databaseUrl ? new BoardStore(databaseUrl) : undefined;
+  const roomName = /^[a-z0-9-]{1,40}$/;
+
+  app.get('/api/rooms/:room/versions/:version', async (request, response) => {
+    const { room, version } = request.params;
+    if (!roomName.test(room) || !/^\d{1,10}$/.test(version) || Number(version) > 2_147_483_647) {
+      response.sendStatus(400);
+      return;
+    }
+    const revision = await store?.history(room, Number(version));
+    if (!revision) response.sendStatus(404);
+    else response.json(revision);
+  });
+
   app.use(express.static(fileURLToPath(new URL('./dist', import.meta.url))));
   const server = createServer(app);
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-  type Shape = { id: string; x: number; y: number; revision: number };
-  type Room = { version: number; shapes: Map<string, Shape>; peers: Set<WebSocket> };
+  type Room = {
+    version: number; shapes: Map<string, Shape>; peers: Set<WebSocket>;
+    queued: number; tasks: Promise<void>;
+  };
   const rooms = new Map<string, Room>();
-  const roomName = /^[a-z0-9-]{1,40}$/;
   const shapeId = /^[a-zA-Z0-9-]{1,64}$/;
 
   function snapshot(room: Room) {
@@ -49,6 +65,26 @@ export function createBoardServer() {
     }
   }
 
+  function applyState(room: Room, state: BoardState) {
+    room.version = state.version;
+    room.shapes = new Map(state.shapes.map((shape) => [shape.id, shape]));
+  }
+
+  function enqueue(room: Room, client: WebSocket, task: () => Promise<void>) {
+    if (room.queued >= 128) {
+      client.close(1013, 'Room is busy');
+      return;
+    }
+    room.queued++;
+    room.tasks = room.tasks.then(async () => {
+      if (client.readyState === WebSocket.OPEN) await task();
+    }).catch(() => {
+      client.close(1011, 'Board storage unavailable');
+    }).finally(() => {
+      room.queued--;
+    });
+  }
+
   function join(client: WebSocket, name: string) {
     let room = rooms.get(name);
     if (!room) {
@@ -56,6 +92,8 @@ export function createBoardServer() {
         version: 0,
         shapes: new Map([['original', { id: 'original', x: 50, y: 50, revision: 0 }]]),
         peers: new Set(),
+        queued: 0,
+        tasks: Promise.resolve(),
       };
       rooms.set(name, room);
     }
@@ -74,7 +112,13 @@ export function createBoardServer() {
       clearCursor();
     });
     client.on('error', () => client.terminate());
-    client.send(snapshot(board));
+    const initial: BoardState = {
+      version: 0, shapes: [{ id: 'original', x: 50, y: 50, revision: 0 }],
+    };
+    enqueue(board, client, async () => {
+      if (store) applyState(board, await store.load(name, initial));
+      client.send(snapshot(board));
+    });
     client.on('message', (raw, binary) => {
       let message;
       try {
@@ -111,32 +155,45 @@ export function createBoardServer() {
         return;
       }
 
-      if (adding && board.shapes.has(id)) {
-        client.send(snapshot(board));
-        return;
-      }
-      if (adding ? board.shapes.size >= 64 : !board.shapes.has(id)) {
-        client.send(JSON.stringify({ type: 'rejected', reason: adding ? 'Board is full' : 'Unknown shape' }));
-        return;
-      }
+      enqueue(board, client, async () => {
+        if (adding && board.shapes.has(id)) {
+          client.send(snapshot(board));
+          return;
+        }
+        if (adding ? board.shapes.size >= 64 : !board.shapes.has(id)) {
+          client.send(JSON.stringify({ type: 'rejected', reason: adding ? 'Board is full' : 'Unknown shape' }));
+          return;
+        }
 
-      const previous = board.shapes.get(id);
-      if (previous && message.expectedRevision !== undefined
-          && message.expectedRevision !== previous.revision) {
-        client.send(JSON.stringify({
-          type: 'rejected', reason: 'This square changed. Try moving it again.',
-        }));
-        return;
-      }
+        const previous = board.shapes.get(id);
+        if (previous && message.expectedRevision !== undefined
+            && message.expectedRevision !== previous.revision) {
+          client.send(JSON.stringify({
+            type: 'rejected', reason: 'This square changed. Try moving it again.',
+          }));
+          return;
+        }
 
-      board.shapes.set(id, { id, x: message.x, y: message.y,
-        revision: previous ? previous.revision + 1 : 0 });
-      board.version++;
-      broadcast(board, snapshot(board));
+        const shapes = new Map(board.shapes);
+        shapes.set(id, { id, x: message.x, y: message.y,
+          revision: previous ? previous.revision + 1 : 0 });
+        const next = { version: board.version + 1, shapes: [...shapes.values()] };
+        if (store && !await store.save(name, board.version, next)) {
+          applyState(board, await store.load(name, initial));
+          broadcast(board, snapshot(board));
+          client.send(JSON.stringify({ type: 'rejected', reason: 'Board changed. Try again.' }));
+          return;
+        }
+        applyState(board, next);
+        broadcast(board, snapshot(board));
+      });
     });
   }
 
-  server.on('close', () => sockets.close());
+  server.on('close', () => {
+    sockets.close();
+    if (store) void store.close();
+  });
   return server;
 }
 
