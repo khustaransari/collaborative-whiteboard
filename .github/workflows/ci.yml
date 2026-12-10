@@ -10,6 +10,20 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: whiteboard
+          POSTGRES_USER: whiteboard
+          POSTGRES_PASSWORD: local_demo
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U whiteboard -d whiteboard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -19,3 +33,9 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Check board persistence
+        env:
+          TEST_DATABASE_URL: postgresql://whiteboard:local_demo@127.0.0.1:${{ job.services.postgres.ports[5432] }}/whiteboard
+        run: |
+          psql "$TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f db/001_boards.sql
+          node --test tests/persistence.test.ts

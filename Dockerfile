@@ -9,7 +9,7 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/package.json /app/server.ts ./
+COPY --from=build /app/package.json /app/server.ts /app/board-store.ts ./
 ENV HOST=0.0.0.0
 USER node
 EXPOSE 3000
